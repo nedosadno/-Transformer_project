@@ -261,4 +261,8 @@ def format_table_for_display(frame: pd.DataFrame) -> pd.DataFrame:
     missing = [c for c in TABLE_COLUMNS if c not in frame.columns]
     if missing:
         raise ValueError("Нет ожидаемых столбцов: " + ", ".join(missing))
+<<<<<<< HEAD
     return frame.loc[:, TABLE_COLUMNS].copy()
+=======
+    return frame.loc[:, TABLE_COLUMNS].copy()
+>>>>>>> 5830c1824aa86d847da4ed054bf58fb7cc3edb74
