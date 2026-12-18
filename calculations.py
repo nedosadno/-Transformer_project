@@ -1,5 +1,4 @@
-"""Расчёт и отбор вариантов одного трансформатора RM14 / N41.
-"""
+"""Расчёт и отбор вариантов одного трансформатора RM14 / N41."""
 from __future__ import annotations
 
 import math
@@ -7,6 +6,7 @@ from collections import Counter
 from itertools import product
 from typing import Any, Dict, List, Tuple
 
+import numpy as np
 import pandas as pd
 
 from config import (
@@ -51,6 +51,14 @@ _COLUMN_MAP = [
 DISPLAY_COLUMNS = ["ID"] + [name for name, _, _ in _COLUMN_MAP]
 # В основную таблицу и в сравнение выводятся только первые семь столбцов.
 TABLE_COLUMNS = DISPLAY_COLUMNS[:7]
+
+# Критерии для фронта Парето: только независимые инженерные параметры.
+PARETO_OBJECTIVES = {
+    "Потери в меди (Вт)": "min",
+    "Радиальная толщина намотки (мм)": "min",
+    "B максимальная (Тл)": "min",
+    "Lm (мкГн)": "max",
+}
 
 
 def equivalent_wire_diameter_m(area_mm2: float) -> float:
@@ -261,8 +269,54 @@ def format_table_for_display(frame: pd.DataFrame) -> pd.DataFrame:
     missing = [c for c in TABLE_COLUMNS if c not in frame.columns]
     if missing:
         raise ValueError("Нет ожидаемых столбцов: " + ", ".join(missing))
-<<<<<<< HEAD
     return frame.loc[:, TABLE_COLUMNS].copy()
-=======
-    return frame.loc[:, TABLE_COLUMNS].copy()
->>>>>>> 5830c1824aa86d847da4ed054bf58fb7cc3edb74
+
+
+def pareto_mask(
+    frame: pd.DataFrame,
+    objectives: List[Tuple[str, str]],
+) -> pd.Series:
+    """Возвращает булеву маску недоминируемых (Парето-оптимальных) строк.
+
+    objectives: список пар (имя_столбца, направление), где направление —
+    'min' (минимизировать) или 'max' (максимизировать).
+    """
+    if frame.empty:
+        return pd.Series(False, index=frame.index, dtype=bool)
+    if not objectives:
+        raise ValueError("Нужно выбрать хотя бы один критерий Парето.")
+
+    for column, direction in objectives:
+        if column not in frame.columns:
+            raise KeyError(f"Нет столбца для критерия Парето: {column}")
+        if direction not in ("min", "max"):
+            raise ValueError(
+                f"Направление для '{column}' должно быть 'min' или 'max'."
+            )
+
+    columns = [col for col, _ in objectives]
+    values = frame[columns].to_numpy(dtype=float)
+    if np.isnan(values).any():
+        raise ValueError("В критериях Парето содержатся NaN.")
+
+    # Переводим все критерии в задачу минимизации.
+    signs = np.array(
+        [1.0 if direction == "min" else -1.0 for _, direction in objectives]
+    )
+    v = values * signs
+
+    n = len(v)
+    no_worse = np.ones((n, n), dtype=bool)
+    strictly_better = np.zeros((n, n), dtype=bool)
+
+    for dim in range(v.shape[1]):
+        vi = v[:, dim][:, None]
+        vj = v[:, dim][None, :]
+        no_worse &= vi <= vj
+        strictly_better |= vi < vj
+
+    # dominates[i, j] == True, если i доминирует над j.
+    dominates = no_worse & strictly_better
+    # Строка j доминируема, если существует i, который доминирует над j.
+    dominated = dominates.any(axis=0)
+    return pd.Series(~dominated, index=frame.index, dtype=bool)

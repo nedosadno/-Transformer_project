@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from calculations import (
     DISPLAY_COLUMNS,
+    PARETO_OBJECTIVES,
     TABLE_COLUMNS,
     find_valid_variants,
     format_table_for_display,
     max_frequency_for_simple_skin_model_hz,
+    pareto_mask,
 )
 from config import (
     AE, B_SAT, LE, MU_R, RHO_CU, STRAND_DIAMETER_M, WIRE_TYPES,
@@ -55,6 +58,112 @@ def _detail_table(selected: pd.Series) -> pd.DataFrame:
         .rename_axis("Параметр")
         .reset_index()
     )
+
+
+def _build_pareto_figure(
+    variants: pd.DataFrame,
+    mask: pd.Series,
+    plot_columns: list[str],
+) -> go.Figure:
+    """Строит 2D или 3D график: серые доминируемые и розовый фронт Парето."""
+    x_col = plot_columns[0]
+    y_col = plot_columns[1]
+    pareto_df = variants.loc[mask]
+    dominated_df = variants.loc[~mask]
+    fig = go.Figure()
+
+    if len(plot_columns) == 2:
+        if not dominated_df.empty:
+            fig.add_trace(
+                go.Scatter(
+                    x=dominated_df[x_col],
+                    y=dominated_df[y_col],
+                    mode="markers",
+                    name="Доминируемые",
+                    marker=dict(color="rgba(180, 180, 180, 0.35)", size=7),
+                    customdata=dominated_df["ID"],
+                    hovertemplate=(
+                        "ID %{customdata}<br>"
+                        f"{x_col}: %{{x:.4g}}<br>"
+                        f"{y_col}: %{{y:.4g}}<extra></extra>"
+                    ),
+                )
+            )
+        pareto_sorted = pareto_df.sort_values(x_col)
+        fig.add_trace(
+            go.Scatter(
+                x=pareto_sorted[x_col],
+                y=pareto_sorted[y_col],
+                mode="lines+markers",
+                name="Фронт Парето",
+                line=dict(color="#e85b9e", width=2),
+                marker=dict(color="#ffe4f1", size=10),
+                customdata=pareto_sorted["ID"],
+                hovertemplate=(
+                    "ID %{customdata}<br>"
+                    f"{x_col}: %{{x:.4g}}<br>"
+                    f"{y_col}: %{{y:.4g}}<extra></extra>"
+                ),
+            )
+        )
+    else:
+        z_col = plot_columns[2]
+        if not dominated_df.empty:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=dominated_df[x_col],
+                    y=dominated_df[y_col],
+                    z=dominated_df[z_col],
+                    mode="markers",
+                    name="Доминируемые",
+                    marker=dict(color="rgba(180, 180, 180, 0.35)", size=4),
+                    customdata=dominated_df["ID"],
+                    hovertemplate=(
+                        "ID %{customdata}<br>"
+                        f"{x_col}: %{{x:.4g}}<br>"
+                        f"{y_col}: %{{y:.4g}}<br>"
+                        f"{z_col}: %{{z:.4g}}<extra></extra>"
+                    ),
+                )
+            )
+        fig.add_trace(
+            go.Scatter3d(
+                x=pareto_df[x_col],
+                y=pareto_df[y_col],
+                z=pareto_df[z_col],
+                mode="markers",
+                name="Фронт Парето",
+                marker=dict(color="#e85b9e", size=8),
+                customdata=pareto_df["ID"],
+                hovertemplate=(
+                    "ID %{customdata}<br>"
+                    f"{x_col}: %{{x:.4g}}<br>"
+                    f"{y_col}: %{{y:.4g}}<br>"
+                    f"{z_col}: %{{z:.4g}}<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#261522",
+        font=dict(color="#f8edf3"),
+        xaxis_title=x_col,
+        yaxis_title=y_col,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+        margin=dict(l=40, r=20, t=40, b=40),
+    )
+    if len(plot_columns) == 2:
+        fig.update_xaxes(gridcolor="#63304f")
+        fig.update_yaxes(gridcolor="#63304f")
+    else:
+        fig.update_scenes(
+            xaxis_title=x_col,
+            yaxis_title=y_col,
+            zaxis_title=plot_columns[2],
+            bgcolor="#261522",
+        )
+    return fig
 
 
 def render_app() -> None:
@@ -119,8 +228,6 @@ def render_app() -> None:
             "частоте не найдено. Измените один из трёх входных параметров."
         )
     else:
-        # Без явных key Streamlit сам сбрасывает выбор при смене options,
-        # поэтому ручная чистка устаревшего состояния не нужна.
         sort_columns = st.multiselect(
             "Параметры сортировки (порядок выбора задаёт приоритет)",
             options=[c for c in DISPLAY_COLUMNS if c != "ID"],
@@ -154,6 +261,87 @@ def render_app() -> None:
             on_select="rerun",
             selection_mode="multi-row",
         )
+
+        st.subheader("Фронт Парето (многокритериальная оптимизация)")
+        pareto_columns = st.multiselect(
+            "Критерии для фронта Парето (выберите 2 или 3 цели)",
+            options=list(PARETO_OBJECTIVES.keys()),
+            default=[
+                "Потери в меди (Вт)",
+                "Радиальная толщина намотки (мм)",
+            ],
+            max_selections=3,
+            help=(
+                "Отбираются варианты, которые не доминируются ни по одному "
+                "из выбранных критериев. Для наглядного графика лучше 2–3 цели."
+            ),
+        )
+
+        if len(pareto_columns) < 2:
+            st.info(
+                "Выберите минимум два критерия, чтобы построить фронт Парето."
+            )
+        else:
+            objectives = []
+            direction_columns = st.columns(len(pareto_columns))
+            for col_index, column in enumerate(pareto_columns):
+                default_direction = PARETO_OBJECTIVES[column]
+                with direction_columns[col_index]:
+                    direction_label = st.selectbox(
+                        f"Цель: {column}",
+                        options=[
+                            "Минимизировать (min)",
+                            "Максимизировать (max)",
+                        ],
+                        index=0 if default_direction == "min" else 1,
+                        key=f"pareto_dir_{column}",
+                    )
+                direction = (
+                    "min"
+                    if direction_label.startswith("Минимизировать")
+                    else "max"
+                )
+                objectives.append((column, direction))
+
+            mask = pareto_mask(variants, objectives)
+            pareto_df = variants.loc[mask].copy()
+            dominated_count = int((~mask).sum())
+
+            metric_columns = st.columns(3)
+            metric_columns[0].metric(
+                "Парето-оптимальных вариантов", len(pareto_df)
+            )
+            metric_columns[1].metric(
+                "Доминируемых вариантов", dominated_count
+            )
+            metric_columns[2].metric(
+                "Доля фронта, %",
+                f"{len(pareto_df) / len(variants) * 100:.1f}",
+            )
+
+            plot_columns = pareto_columns[:3]
+            fig = _build_pareto_figure(variants, mask, plot_columns)
+            st.plotly_chart(fig, use_container_width=True)
+
+            st.caption(
+                "Серые точки — доминируемые варианты; розовая линия и светлые "
+                "точки — фронт Парето (честные компромиссы)."
+            )
+
+            # Таблица фронта Парето: те же столбцы, что и в основной таблице,
+            # но без служебного ID.
+            pareto_display = format_table_for_display(pareto_df).drop(
+                columns=["ID"]
+            )
+            pareto_config = {
+                k: v for k, v in _column_configuration().items() if k != "ID"
+            }
+            st.dataframe(
+                pareto_display,
+                column_config=pareto_config,
+                use_container_width=True,
+                hide_index=True,
+            )
 
         st.subheader("Сравнение и подробности")
         selected_rows = list(table_event.selection.rows)
@@ -223,6 +411,11 @@ $$P_{Cu}=I_{1,RMS}^2R_{1,AC}+I_{2,RMS}^2R_{2,AC}$$
 Скин-эффект оценивается для отдельной жилы; эффект близости, потери в
 сердечнике и тепловой режим не рассчитываются. Весь пиковый первичный ток
 консервативно считается намагничивающим.
+
+#### Фронт Парето
+Вариант доминирует другой, если не хуже по всем выбранным критериям и
+строго лучше хотя бы по одному. Фронт Парето — множество недоминируемых
+вариантов. Направления критериев (`min`/`max`) можно менять в интерфейсе.
 """
         )
         st.warning(
@@ -259,8 +452,4 @@ $$P_{Cu}=I_{1,RMS}^2R_{1,AC}+I_{2,RMS}^2R_{2,AC}$$
             ),
             use_container_width=True,
             hide_index=True,
-<<<<<<< HEAD
         )
-=======
-        )
->>>>>>> 5830c1824aa86d847da4ed054bf58fb7cc3edb74
