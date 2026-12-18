@@ -260,4 +260,3 @@ $$P_{Cu}=I_{1,RMS}^2R_{1,AC}+I_{2,RMS}^2R_{2,AC}$$
             use_container_width=True,
             hide_index=True,
         )
-        )
