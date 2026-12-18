@@ -15,6 +15,7 @@ from calculations import (
     format_table_for_display,
     magnetizing_inductance_h,
     max_frequency_for_simple_skin_model_hz,
+    pareto_mask,
     skin_depth_m,
     skin_effect_factor,
     split_into_layers,
@@ -312,3 +313,53 @@ class TestDisplayColumnsStructure:
 
     def test_display_columns_start_with_id(self):
         assert DISPLAY_COLUMNS[0] == "ID"
+
+
+class TestParetoMask:
+    def test_simple_2d_min_min(self):
+        df = pd.DataFrame({
+            "a": [1.0, 2.0, 2.0, 3.0],
+            "b": [3.0, 2.0, 4.0, 2.0],
+        })
+        mask = pareto_mask(df, [("a", "min"), ("b", "min")])
+        # (1, 3) и (2, 2) не доминируют друг друга; остальные доминируемы.
+        assert mask.tolist() == [True, True, False, False]
+
+    def test_min_max_directions(self):
+        df = pd.DataFrame({"cost": [10.0, 20.0], "gain": [5.0, 10.0]})
+        mask = pareto_mask(df, [("cost", "min"), ("gain", "max")])
+        assert mask.tolist() == [True, True]
+
+    def test_duplicate_points_both_non_dominated(self):
+        df = pd.DataFrame({"a": [1.0, 1.0], "b": [2.0, 2.0]})
+        mask = pareto_mask(df, [("a", "min"), ("b", "min")])
+        assert mask.tolist() == [True, True]
+
+    def test_empty_frame(self):
+        df = pd.DataFrame(columns=["a", "b"])
+        mask = pareto_mask(df, [("a", "min"), ("b", "min")])
+        assert mask.empty
+
+    def test_missing_column_raises(self):
+        df = pd.DataFrame({"a": [1.0]})
+        with pytest.raises(KeyError):
+            pareto_mask(df, [("a", "min"), ("b", "min")])
+
+    def test_invalid_direction_raises(self):
+        df = pd.DataFrame({"a": [1.0], "b": [2.0]})
+        with pytest.raises(ValueError):
+            pareto_mask(df, [("a", "up")])
+
+    def test_real_variants_have_pareto_subset(self):
+        df = find_valid_variants(15.0, 300.0, 400e3)
+        if df.empty:
+            pytest.skip("Нет валидных вариантов")
+        mask = pareto_mask(
+            df,
+            [
+                ("Потери в меди (Вт)", "min"),
+                ("Радиальная толщина намотки (мм)", "min"),
+            ],
+        )
+        assert mask.any()
+        assert mask.sum() <= len(df)
